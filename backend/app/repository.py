@@ -14,6 +14,13 @@ def percent(part: int, whole: int) -> int:
     if whole == 0:
         return 0
     return (200 * part + whole) // (2 * whole)
+    
+def similarity_band(score: int) -> str:
+    if score < 25:
+        return "low"
+    if score < 50:
+        return "medium"
+    return "high"
 
 
 class Base:
@@ -305,6 +312,7 @@ class DocumentRepository(Base):
         return self.db.execute(
             self._select_documents().where(models.Document.id == document_id)
         ).first()
+        
 
     def get_similarity_report(self, document_id: str, similarity_threshold: int):
         """The document plus, for every other document it matched, the matched
@@ -319,6 +327,7 @@ class DocumentRepository(Base):
         matched_chunk = aliased(models.DocumentChunk)
         matches = self.db.execute(
             select(
+                models.SimilarChunk.similarity_score,
                 own_chunk.id.label("own_chunk_id"),
                 own_chunk.content.label("own_chunk_content"),
                 matched_chunk.id.label("matched_chunk_id"),
@@ -364,6 +373,7 @@ class DocumentRepository(Base):
                         "id": match.matched_chunk_id,
                         "content": match.matched_chunk_content,
                     },
+                    "similarity_score": match.similarity_score,
                 }
             )
             matched_own_chunks.setdefault(match.source_id, set()).add(
@@ -379,7 +389,7 @@ class DocumentRepository(Base):
             **document._mapping,
             "similarity_score": document.similarity_score,
             "similarity_threshold": similarity_threshold,
-            "similarity_band": "",  # Not decided yet
+            "similarity_band": similarity_band(document.similarity_score),
             "similar_documents": sorted(
                 sources.values(), key=lambda s: s["similarity_score"], reverse=True
             ),
