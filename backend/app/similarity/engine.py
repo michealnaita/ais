@@ -117,4 +117,5 @@ def check_document(document_id, chunks, threshold=DEFAULT_THRESHOLD, db_path=DB_
         "similarity_band": get_similarity_band(overall),
         "flagged_matches": flagged,
     }
-get_collection().delete(where={"document_id": document_id})
+def delete_document_vectors(document_id: str) -> None:
+    get_collection().delete(where={"document_id": document_id})
