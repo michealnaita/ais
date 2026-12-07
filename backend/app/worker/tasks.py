@@ -90,6 +90,7 @@ def process_document(document_id: str) -> str:
                                 document_id=document.id,
                                 document_chunk_id=local_chunk_id,
                                 matched_chunk_id=source_chunk_id,
+                                similarity_score=round(match["similarity_score"] * 100),
                             )
                         )
 
