@@ -112,6 +112,7 @@ class DocumentChunkResponse(CamelModel):
     model_config = ConfigDict(from_attributes=True)
     chunk: DocumentChunk
     matched_chunk: DocumentChunk
+    similarity_score: int
 
 
 # Document Similarity Report schemas
