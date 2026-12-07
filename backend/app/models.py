@@ -158,6 +158,7 @@ class SimilarChunk(Base):
     matched_chunk_id: Mapped[str] = mapped_column(
         String(36), ForeignKey("document_chunks.id"), nullable=False
     )
+    similarity_score: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
 
 
 class SystemLog(Base):
