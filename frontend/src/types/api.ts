@@ -7,8 +7,10 @@ type Schemas = components["schemas"];
 
 export type UserRole = Schemas["UserRole"];
 export type UserStatus = Schemas["UserStatus"];
-/** Lifecycle of an uploaded document in the processing pipeline. */
-export type DocumentStatus = "queued" | "processed" | "failed";
+/** Lifecycle of an uploaded document in the processing pipeline:
+    queued (waiting for the worker) → processed (preview ready) → complete
+    (similarity report ready), or failed. */
+export type DocumentStatus = "queued" | "processed" | "complete" | "failed";
 export type AssignmentStatus = "open" | "closed";
 export type LogLevel = "info" | "warning" | "error";
 export type ServiceStatus = "running" | "stopped";

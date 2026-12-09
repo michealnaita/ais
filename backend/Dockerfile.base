@@ -13,3 +13,10 @@ WORKDIR /app/backend
 
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-install-project
+
+# Bake the embedding model (all-MiniLM-L6-v2, about 80 MB) into the image,
+# so no container downloads it at runtime. Chroma's own downloader, the one
+# the app calls, which also checks the file's checksum. It lands in
+# ~/.cache/chroma, where the app looks for it. `timeout` fails the build
+# instead of letting a stalled download hang it.
+RUN timeout 900 /opt/venv/bin/python -c "from chromadb.utils.embedding_functions import ONNXMiniLM_L6_V2; ONNXMiniLM_L6_V2()._download_model_if_not_exists()"

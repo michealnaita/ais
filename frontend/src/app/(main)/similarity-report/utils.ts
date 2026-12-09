@@ -59,3 +59,14 @@ export function toReportContent(report: SimilarityReport): ReportContent {
   }
   return { similarityScore: report.similarityScore, threshold: report.similarityThreshold, matches, sources };
 }
+
+/* Save a downloaded file through a temporary object URL and link. */
+export function saveBlob(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = fileName;
+  link.click();
+  /* Revoke on the next tick, once the browser has started the download. */
+  setTimeout(() => URL.revokeObjectURL(url));
+}

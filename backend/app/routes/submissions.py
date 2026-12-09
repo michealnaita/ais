@@ -1,23 +1,68 @@
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 
 from app import schemas
 from app.config import Config
+from app.lib.similarity_report import SimilarityReport
 from app.repository import (
     AssignmentRepository,
+    DocumentInUseError,
     DocumentRepository,
+    EmbeddingsRepository,
     SubmissionRepository,
     SystemLogRepository,
 )
 from app.services.auth import get_current_user
-from app.worker.dispatch import queue_documents
+from app.worker.utils import queue_documents, rescore_documents
 
 router = APIRouter()
 
 NOT_PROCESSED = "Document has not been processed yet"
 PROCESSING_FAILED = "Document processing failed"
+
+
+def get_similarity_report(document_repo: DocumentRepository, submission):
+    """The similarity report of the submission's document, built from what
+    the repository returns.
+
+    - complete: the full report, with the score and similar documents
+    - processed: parsed but not scored yet, so the similar chunks are not
+      fetched: no score and an empty list of similar documents
+    - any other status (queued, failed): None"""
+    document = document_repo.get_document_with_author(submission.document_id)
+    if document is None or document.status not in ("processed", "complete"):
+        return None
+    if document.status == "processed":
+        total_chunks, matches = 0, []
+    else:
+        total_chunks = document_repo.count_chunks(submission.document_id)
+        matches = document_repo.get_similarity_matches(submission.document_id)
+    return SimilarityReport(
+        document=document,
+        total_chunks=total_chunks,
+        matches=matches,
+        similarity_threshold=submission.similarity_threshold,
+    ).build()
+
+
+def remove_document(
+    document_repo: DocumentRepository,
+    embeddings_repo: EmbeddingsRepository,
+    document,
+) -> bool:
+    """Delete the document everywhere: database rows, chunk embeddings,
+    stored file and rendered HTML. A document whose chunks are the source of
+    another document's matches is kept whole instead, so the database and
+    the vector database stay in step. Returns whether it was deleted."""
+    try:
+        document_repo.delete_document(document.id)
+    except DocumentInUseError:
+        return False
+    embeddings_repo.delete_document_chunks(document.id)
+    (Config.STORAGE_DIR / document.file_name).unlink(missing_ok=True)
+    (Config.HTML_DIR / f"{document.id}.html").unlink(missing_ok=True)
+    return True
 
 
 def get_viewable_submission(
@@ -83,9 +128,7 @@ def get_submission(
 
     return {
         **submissions_repo.get_submission(submission_id)._mapping,
-        "similarity_report": document_repo.get_similarity_report(
-            submission.document_id, submission.similarity_threshold
-        ),
+        "similarity_report": get_similarity_report(document_repo, submission),
     }
 
 
@@ -99,13 +142,12 @@ def get_submission_similarity_report(
     document_repo: Annotated[DocumentRepository, Depends(DocumentRepository)],
     current_user: Annotated[schemas.AuthJWTPayload, Depends(get_current_user)],
 ):
-    """The similarity report of the submitted document. 409 until the
-    document has been scored."""
+    """The similarity report of the submitted document. 409 while it is
+    queued or if processing failed. A "processed" document (not scored yet)
+    gets a report with no score and no similar documents."""
     submission = get_viewable_submission(submission_id, submissions_repo, current_user)
     ensure_processing_not_failed(submission.document)
-    report = document_repo.get_similarity_report(
-        submission.document_id, submission.similarity_threshold
-    )
+    report = get_similarity_report(document_repo, submission)
     if report is None:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=NOT_PROCESSED)
     return report
@@ -127,7 +169,8 @@ def get_submission_html_preview(
     - failed, no HTML file: parsing failed. 200, status "failed", no HTML
     - failed, HTML file present: parsing worked (only similarity failed).
       200, status "processed", with the HTML
-    - processed: 200 with the HTML, or 404 if the file is missing
+    - processed or complete: 200 with the HTML (status "processed"), or 404
+      if the file is missing
     """
     submission = get_viewable_submission(submission_id, submissions_repo, current_user)
     document = submission.document
@@ -141,7 +184,7 @@ def get_submission_html_preview(
                 html_content=None, status="failed"
             )
         return schemas.DocumentHtmlPreviewResponse(html_content=html, status="processed")
-    if document.status != "processed":
+    if document.status not in ("processed", "complete"):
         # A re-queued document keeps its old file; don't serve stale HTML
         return schemas.DocumentHtmlPreviewResponse(
             html_content=None, status="processing"
@@ -157,6 +200,7 @@ def create_submission(
     submissions_repo: Annotated[SubmissionRepository, Depends(SubmissionRepository)],
     assignments_repo: Annotated[AssignmentRepository, Depends(AssignmentRepository)],
     document_repo: Annotated[DocumentRepository, Depends(DocumentRepository)],
+    embeddings_repo: Annotated[EmbeddingsRepository, Depends(EmbeddingsRepository)],
     logs: Annotated[SystemLogRepository, Depends(SystemLogRepository)],
     current_user: Annotated[schemas.AuthJWTPayload, Depends(get_current_user)],
 ):
@@ -179,7 +223,8 @@ def create_submission(
             status_code=status.HTTP_400_BAD_REQUEST, detail="Assignment is closed"
         )
 
-    # A resubmission replaces the student's existing submission and remove the old document from the database and storage
+    # A resubmission replaces the student's existing submission and removes
+    # the old document, unless it is the source of another document's matches
     submission = submissions_repo.get_user_assignment_submission(
         current_user.id, data.assignment_id
     )
@@ -193,10 +238,7 @@ def create_submission(
         submission = submissions_repo.replace_submission_document(
             submission, data.document_id
         )
-        document_repo.delete_document(prev_submitted_document.id)
-        Path(Config.STORAGE_DIR / prev_submitted_document.file_name).unlink(
-            missing_ok=True
-        )
+        remove_document(document_repo, embeddings_repo, prev_submitted_document)
         log_type, verb = schemas.LogType.SUBMISSION_REPLACED, "resubmitted"
     else:
         submission = submissions_repo.create_submission(data, current_user.id)
@@ -238,13 +280,15 @@ def update_similarity_threshold(
     previous = submission.similarity_threshold
     if data.similarity_threshold != previous:
         submissions_repo.set_similarity_threshold(submission, data.similarity_threshold)
-        queue_documents([submission.document_id])
+        # Only the scoring is redone: the chunks keep their ids, which other
+        # documents' matches may point at
+        rescore_documents([submission.document_id])
         logs.log(
             schemas.LogType.SUBMISSION_THRESHOLD_CHANGED,
             "api.submissions",
             f"{current_user.email} changed the similarity threshold of "
             f'"{submission.document.original_file_name}" in '
             f'"{submission.assignment.title}" from {previous} to '
-            f"{data.similarity_threshold}; document re-queued",
+            f"{data.similarity_threshold}; document sent for rescoring",
         )
     return submissions_repo.get_submission(submission_id)

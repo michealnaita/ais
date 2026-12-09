@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 from app.config import Config
 from app.models import Document, DocumentChunk, SimilarChunk, Submission
+from app.repository import DocumentRepository
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from tests.fixtures import (
@@ -89,6 +90,75 @@ def test_resubmission_replaces_previous_submission(db: Session, client: TestClie
     submissions = db.query(Submission).filter_by(user_id=student.id).all()
     assert len(submissions) == 1
     assert submissions[0].document_id == second_document.id
+
+
+class TestResubmissionDeletesOldDocument:
+    """A resubmission deletes the replaced document, unless another
+    document's matches point at its chunks."""
+
+    @pytest.fixture
+    def resubmit(self, db: Session, client: TestClient, tmp_path, monkeypatch):
+        monkeypatch.setattr(Config, "STORAGE_DIR", tmp_path)
+        monkeypatch.setattr(Config, "HTML_DIR", tmp_path)
+        student = create_student(db)
+        old = create_document(db, author_id=student.id)
+        new = create_document(db, author_id=student.id)
+        (tmp_path / old.file_name).write_bytes(b"docx")
+        (tmp_path / f"{old.id}.html").write_text("<div></div>")
+        old_chunks = add_chunks(db, old.id, "old", 2)
+        assignment = create_enrollment(db, student_id=student.id).assignment
+        login(client, student.email)
+        client.post(
+            "/submissions", json={"assignmentId": assignment.id, "documentId": old.id}
+        )
+
+        def run():
+            res = client.post(
+                "/submissions",
+                json={"assignmentId": assignment.id, "documentId": new.id},
+            )
+            assert res.status_code == 200
+
+        return SimpleNamespace(
+            run=run, old=old, old_chunks=old_chunks, student=student, dir=tmp_path
+        )
+
+    def test_unused_document_is_deleted_everywhere(
+        self, db: Session, resubmit, collection
+    ):
+        old_id, file_name = resubmit.old.id, resubmit.old.file_name
+
+        resubmit.run()
+
+        db.expire_all()
+        assert db.get(Document, old_id) is None
+        assert db.query(DocumentChunk).filter_by(document_id=old_id).count() == 0
+        assert collection.deleted_document_ids == [old_id]
+        assert not (resubmit.dir / file_name).exists()
+        assert not (resubmit.dir / f"{old_id}.html").exists()
+
+    def test_source_document_is_kept(self, db: Session, resubmit, collection):
+        # A later document matched one of the old document's chunks
+        other = create_document(db, author_id=resubmit.student.id)
+        other_chunk = add_chunks(db, other.id, "other", 1)[0]
+        db.add(
+            SimilarChunk(
+                document_id=other.id,
+                document_chunk_id=other_chunk.id,
+                matched_chunk_id=resubmit.old_chunks[0].id,
+            )
+        )
+        db.commit()
+
+        resubmit.run()
+
+        db.expire_all()
+        assert db.get(Document, resubmit.old.id) is not None
+        assert (
+            db.query(DocumentChunk).filter_by(document_id=resubmit.old.id).count() == 2
+        )
+        assert collection.deleted_document_ids == []
+        assert (resubmit.dir / resubmit.old.file_name).exists()
 
 
 def test_submission_queues_document_for_processing(
@@ -261,7 +331,7 @@ def scored_submission(db: Session):
     instructor = create_instructor(db)
     student = create_student(db)
     document = create_document(
-        db, author_id=student.id, status="completed", similarity_score=42
+        db, author_id=student.id, status="complete", similarity_score=42
     )
     create_document_similarity_report(
         db, student.id, document.id, instructor_id=instructor.id
@@ -276,15 +346,16 @@ class TestSimilarityThreshold:
     def test_defaults_to_system_threshold(self, scored_submission):
         assert (
             scored_submission.submission.similarity_threshold
-            == Config.FLAG_SIMILARITY_THRESHOLD
+            == Config.CHUNK_SIMILARITY_THRESHOLD
         )
 
-    def test_instructor_change_requeues_document(
+    def test_instructor_change_rescores_document(
         self,
         client: TestClient,
         db: Session,
         scored_submission,
         queued_documents: list[str],
+        rescored_documents: list[str],
     ):
         data = scored_submission
         login(client, data.instructor.email)
@@ -296,14 +367,16 @@ class TestSimilarityThreshold:
 
         assert res.status_code == 200
         assert res.json()["similarityThreshold"] == 55
-        assert res.json()["documentStatus"] == "queued"
+        assert res.json()["documentStatus"] == "processed"
         db.refresh(data.document)
-        assert data.document.status == "queued"
+        assert data.document.status == "processed"
         assert data.document.similarity_score is None
         assert (
             db.query(SimilarChunk).filter_by(document_id=data.document.id).count() == 0
         )
-        assert queued_documents == [data.document.id]
+        # Only scored again: the chunks are kept, not parsed again
+        assert rescored_documents == [data.document.id]
+        assert queued_documents == []
 
     def test_same_value_keeps_results(
         self,
@@ -317,12 +390,12 @@ class TestSimilarityThreshold:
 
         res = client.patch(
             f"/submissions/{data.submission.id}/similarity-threshold",
-            json={"similarityThreshold": Config.FLAG_SIMILARITY_THRESHOLD},
+            json={"similarityThreshold": Config.CHUNK_SIMILARITY_THRESHOLD},
         )
 
         assert res.status_code == 200
         db.refresh(data.document)
-        assert data.document.status == "completed"
+        assert data.document.status == "complete"
         assert queued_documents == []
 
     def test_only_owning_instructor(self, client: TestClient, scored_submission):
@@ -366,7 +439,7 @@ def report_data(db: Session):
         db, email="alice@test.com", first_name="Alice", last_name="Author"
     )
     document = create_document(
-        db, author_id=student.id, status="completed", similarity_score=50
+        db, author_id=student.id, status="complete", similarity_score=50
     )
     source_a = create_document(db, author_id=alice.id, uploaded_at=datetime(2025, 3, 1))
     source_b = create_document(db, author_id=alice.id)
@@ -378,12 +451,13 @@ def report_data(db: Session):
             document_id=document.id,
             document_chunk_id=own.id,
             matched_chunk_id=matched.id,
+            similarity_score=score,
         )
-        for own, matched in [
-            (mine[0], a[0]),
-            (mine[0], a[1]),
-            (mine[1], a[2]),
-            (mine[2], b[0]),
+        for own, matched, score in [
+            (mine[0], a[0], 91),
+            (mine[0], a[1], 82),
+            (mine[1], a[2], 77),
+            (mine[2], b[0], 88),
         ]
     )
     assignment = create_enrollment(
@@ -418,8 +492,8 @@ class TestGetSubmission:
         report = body["similarityReport"]
         assert report["id"] == data.document.id
         assert report["similarityScore"] == 50  # stored score, not recomputed
-        assert report["similarityThreshold"] == Config.FLAG_SIMILARITY_THRESHOLD
-        assert report["similarityBand"] == ""
+        assert report["similarityThreshold"] == Config.CHUNK_SIMILARITY_THRESHOLD
+        assert report["similarityBand"] == "high"  # 50 and up
         # Highest score first; 2 of 3 passages -> 67, 1 of 3 -> 33
         assert [
             (d["id"], d["similarityScore"]) for d in report["similarDocuments"]
@@ -427,16 +501,17 @@ class TestGetSubmission:
         source_a = report["similarDocuments"][0]
         assert source_a["authorName"] == "Alice Author"
         assert source_a["uploadedYear"] == 2025
-        def pair(own, matched):
+        def pair(own, matched, score):
             return {
                 "chunk": {"id": own.id, "content": own.content},
                 "matchedChunk": {"id": matched.id, "content": matched.content},
+                "similarityScore": score,
             }
 
         assert source_a["similarChunks"] == [
-            pair(data.mine[0], data.a[0]),
-            pair(data.mine[0], data.a[1]),
-            pair(data.mine[1], data.a[2]),
+            pair(data.mine[0], data.a[0], 91),
+            pair(data.mine[0], data.a[1], 82),
+            pair(data.mine[1], data.a[2], 77),
         ]
 
     def test_instructor_can_view(self, client: TestClient, scored_submission):
@@ -456,7 +531,7 @@ class TestGetSubmission:
 
         assert res.status_code == 403
 
-    def test_no_report_until_processed(
+    def test_empty_report_while_rescoring(
         self, client: TestClient, db: Session, scored_submission
     ):
         data = scored_submission
@@ -465,6 +540,21 @@ class TestGetSubmission:
             f"/submissions/{data.submission.id}/similarity-threshold",
             json={"similarityThreshold": 55},
         )
+
+        res = client.get(f"/submissions/{data.submission.id}")
+
+        assert res.status_code == 200
+        report = res.json()["similarityReport"]
+        assert report["similarityScore"] is None
+        assert report["similarDocuments"] == []
+
+    def test_no_report_while_queued(
+        self, client: TestClient, db: Session, scored_submission
+    ):
+        data = scored_submission
+        data.document.status = "queued"
+        db.commit()
+        login(client, data.student.email)
 
         res = client.get(f"/submissions/{data.submission.id}")
 
@@ -498,6 +588,26 @@ class TestSimilarityReportEndpoint:
 
         assert res.status_code == 409
         assert res.json()["detail"] == "Document has not been processed yet"
+
+    def test_processed_not_scored(
+        self, client: TestClient, db: Session, report_data, monkeypatch
+    ):
+        # Parsed but not scored: the stored matches are not looked up
+        data = report_data
+        data.document.status = "processed"
+        db.commit()
+
+        def fail(*args, **kwargs):
+            raise AssertionError("matches fetched for a processed document")
+
+        monkeypatch.setattr(DocumentRepository, "get_similarity_matches", fail)
+        monkeypatch.setattr(DocumentRepository, "count_chunks", fail)
+        login(client, data.student.email)
+
+        res = client.get(f"/submissions/{data.submission.id}/similarity-report")
+
+        assert res.status_code == 200
+        assert res.json()["similarDocuments"] == []
 
     def test_processing_failed(
         self, client: TestClient, db: Session, scored_submission
@@ -563,6 +673,13 @@ class TestHtmlPreviewEndpoint:
         assert res.status_code == 200
         assert res.json() == {"htmlContent": self.HTML, "status": "processed"}
 
+    def test_complete(self, preview):
+        # Scoring is done; the HTML was rendered before it
+        res = preview("complete", has_html=True)
+
+        assert res.status_code == 200
+        assert res.json() == {"htmlContent": self.HTML, "status": "processed"}
+
     def test_processed_but_html_missing(self, preview):
         res = preview("processed", has_html=False)
 
@@ -597,3 +714,4 @@ class TestHtmlPreviewEndpoint:
         res = client.get(f"/submissions/{scored_submission.submission.id}/html-preview")
 
         assert res.status_code == 403
+

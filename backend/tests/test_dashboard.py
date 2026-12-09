@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 from app.config import Config
 from app.models import Enrollment, Submission, SystemLog
-from app.worker import status as worker_status
+from app.worker import utils as worker_utils
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 from tests.fixtures import (
@@ -70,7 +70,7 @@ def admin_dashboard_data(
     10,000 byte storage quota and six earlier audit log entries."""
     monkeypatch.setattr(Config, "STORAGE_DIR", tmp_path)
     monkeypatch.setattr(Config, "MAX_STORAGE_SIZE", 10_000)
-    monkeypatch.setattr(worker_status, "get_worker_status", lambda: "running")
+    monkeypatch.setattr(worker_utils, "get_worker_status", lambda: "running")
     admin = create_user(db, role="admin", email="admin@test.com")
     create_instructor(db)
     student = create_student(db, email="s1@test.com")

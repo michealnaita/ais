@@ -37,3 +37,10 @@ app.include_router(system_logs.router, prefix="/system-logs", tags=["system-logs
 @app.get("/")
 async def home():
     return {"message": "Welcome to the AIS API"}
+
+
+@app.get("/health")
+async def health():
+    """Liveness ping for the Docker health check: answers as soon as the API
+    is serving requests. Checks nothing else, so it stays fast."""
+    return {"status": "ok"}

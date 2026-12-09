@@ -2,7 +2,7 @@ import type { SubmissionStatus } from "@/utils/submissionStatus";
 import { similarityBarColor, similarityColor } from "@/utils/similarity";
 
 export function SimilarityBar({ status, score }: { status: SubmissionStatus; score: number | null }) {
-  if (status !== "processed" || score == null) {
+  if (status !== "complete" || score == null) {
     return <div className="w-full text-right text-sm text-[#c7c7c7]">—</div>;
   }
   return (

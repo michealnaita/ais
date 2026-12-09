@@ -33,7 +33,7 @@ export function SubmissionsPage({ submissions, loading, title, subtitle, back, a
   const [query, setQuery] = useState("");
 
   const counts = useMemo(() => {
-    const c = { all: submissions.length, queued: 0, processed: 0, failed: 0 };
+    const c = { all: submissions.length, queued: 0, processed: 0, complete: 0, failed: 0 };
     submissions.forEach(r => c[r.documentStatus]++);
     return c;
   }, [submissions]);

@@ -5,12 +5,13 @@ from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, status
+from fastapi.responses import FileResponse
 
 from app import schemas
 from app.config import Config
 from app.repository import DocumentRepository, SystemLogRepository
 from app.services.auth import get_current_user
-from app.worker.dispatch import queue_documents
+from app.worker.utils import queue_documents
 
 router = APIRouter()
 
@@ -43,6 +44,42 @@ def get_all_documents(
     if current_user.role != schemas.UserRole.ADMIN:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
     return document_repo.get_all_documents()
+
+
+@router.get(
+    "/{document_id}/download",
+    response_class=FileResponse,
+    responses={200: {"content": {DOCX_MIME_TYPE: {}}}},
+)
+def download_document(
+    document_id: str,
+    current_user: Annotated[schemas.AuthJWTPayload, Depends(get_current_user)],
+    document_repo: Annotated[DocumentRepository, Depends(DocumentRepository)],
+):
+    """The document's file as it was uploaded, under its original name. Its
+    author, an admin, or the instructor of an assignment it is submitted to
+    may download it. 404 if the document or its stored file is missing."""
+    document = document_repo.get_document(document_id)
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    allowed = (
+        current_user.role == schemas.UserRole.ADMIN
+        or document.author_id == current_user.id
+        or document_repo.is_submitted_to_instructor(document.id, current_user.id)
+    )
+    if not allowed:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Forbidden")
+
+    file_path = Config.STORAGE_DIR / document.file_name
+    if not file_path.is_file():
+        raise HTTPException(status_code=404, detail="File not found")
+    # filename sets Content-Disposition: attachment, encoded for non-ASCII
+    # names such as "Ayşe"
+    return FileResponse(
+        file_path,
+        media_type=document.mime_type,
+        filename=document.original_file_name,
+    )
 
 
 @router.post("/bulk-upload", response_model=schemas.PersistDocumentsResponse)

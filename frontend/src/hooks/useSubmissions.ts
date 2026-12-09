@@ -4,11 +4,12 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import { queryKeys } from "@/lib/queryKeys";
 import { fetchSubmissions, submitDocument } from "@/services/submissions";
 import type { Submission } from "@/types/submission";
+import { pollWhileInProgress } from "@/utils/submissionStatus";
 import { useAssignments } from "./useAssignments";
 
-/* Poll while anything is still being analysed so rows flip to "complete" on their own. */
+/* Poll until every row is complete or failed, so rows update on their own. */
 export const pollWhileProcessing = ({ state }: { state: { data?: Submission[] } }) =>
-  state.data?.some(s => s.documentStatus === "queued") ? 3000 : false;
+  pollWhileInProgress(state.data?.map(s => s.documentStatus));
 
 /** The signed-in student's own submissions. */
 export function useMySubmissions() {

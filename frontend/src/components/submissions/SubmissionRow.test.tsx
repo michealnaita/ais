@@ -11,7 +11,7 @@ const base: Submission = {
   fileName: "Final_Essay.docx",
   assignmentTitle: "Essay 2",
   submittedAt: "2026-05-28T12:00:00Z",
-  documentStatus: "processed",
+  documentStatus: "complete",
   documentSimilarity: 44,
   documentSize: 342 * 1024,
   submittedBy: "Ada Lovelace",
@@ -44,7 +44,15 @@ describe("SubmissionRow", () => {
     expect(onOpen).toHaveBeenCalledWith(base);
   });
 
-  it("does not open rows that are still processing", async () => {
+  it("opens rows whose preview is ready while similarity is still running", async () => {
+    const submission: Submission = { ...base, documentStatus: "processed", documentSimilarity: null };
+    const { onOpen } = renderRow({ submission });
+    await userEvent.click(screen.getByText("Final_Essay.docx"));
+    expect(onOpen).toHaveBeenCalledWith(submission);
+    expect(screen.queryByText("44%")).not.toBeInTheDocument();
+  });
+
+  it("does not open rows that are still queued", async () => {
     const { onOpen } = renderRow({ submission: { ...base, documentStatus: "queued", documentSimilarity: null } });
     await userEvent.click(screen.getByText("Final_Essay.docx"));
     expect(onOpen).not.toHaveBeenCalled();

@@ -9,23 +9,25 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import { buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { ROUTES } from "@/lib/routes";
+import { canOpen } from "@/utils/submissionStatus";
 import { useReportDocument, useSubmission } from "../queries";
 import { toReportContent } from "../utils";
 import SimilarityReportPage from "./SimilarityReportPage";
 
 export function SubmissionReport({ id }: { id: string }) {
   const { data: sub, isPending, isError } = useSubmission(id);
-  const scored = !!sub?.similarityReport;
-  const preview = useReportDocument(id, scored);
+  /* The preview is ready from "processed"; the report follows at "complete". */
+  const openable = !!sub && canOpen(sub.documentStatus);
+  const preview = useReportDocument(id, openable);
 
-  if (isPending || (scored && preview.isPending)) return <div className="flex-1" />;
+  if (isPending || (openable && preview.isPending)) return <div className="flex-1" />;
 
   if (isError || !sub) return <Unavailable icon={<FileText />} title="This report isn't available." />;
   if (sub.documentStatus === "failed") {
     return <Unavailable icon={<TriangleAlert />} title="This document couldn't be analysed." description="Processing failed, so there's no similarity report. Try submitting it again." />;
   }
-  if (!sub.similarityReport) {
-    return <Unavailable icon={<Loader />} title="Still analysing this document." description="The report appears here as soon as processing finishes." />;
+  if (!openable) {
+    return <Unavailable icon={<Loader />} title="This document is queued." description="It opens here as soon as the preview is ready." />;
   }
   if (preview.data?.status === "processing") {
     return <Unavailable icon={<Loader />} title="Preparing the document preview…" />;
@@ -38,7 +40,7 @@ export function SubmissionReport({ id }: { id: string }) {
     <SimilarityReportPage
       key={sub.id}
       submission={sub}
-      content={toReportContent(sub.similarityReport)}
+      content={sub.documentStatus === "complete" && sub.similarityReport ? toReportContent(sub.similarityReport) : null}
       html={preview.data.htmlContent}
     />
   );

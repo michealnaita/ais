@@ -1,0 +1,94 @@
+{
+  "institution": {
+    "name": "North Cyprus Example University (fictional)",
+    "city": "Famagusta",
+    "region": "Northern Cyprus",
+    "faculty": "Engineering"
+  },
+  "course": {
+    "code": "EENG 310",
+    "title": "Renewable Energy Laboratory",
+    "semester": "Fall 2026-2027"
+  },
+  "instructor": {
+    "instructor_id": "I001",
+    "name": "Assoc. Prof. Dr. Selin Arman",
+    "email": "selin.arman@example.edu",
+    "department": "Electrical and Electronic Engineering"
+  },
+  "assignment": {
+    "assignment_id": "LAB1",
+    "title": "Outdoor Performance of a Photovoltaic Module",
+    "instructor_id": "I001",
+    "due_at": "2026-11-20T23:59:00+02:00"
+  },
+  "students": [
+    {
+      "student_id": "S001",
+      "name": "Emre Kaya",
+      "email": "emre.kaya@students.example.edu",
+      "department": "Electrical and Electronic Engineering",
+      "year": 3,
+      "submission": {
+        "assignment_id": "LAB1",
+        "file": "submissions/S001_Emre_Kaya.docx",
+        "submitted_at": "2026-11-16T11:20:00+02:00"
+      }
+    },
+    {
+      "student_id": "S002",
+      "name": "Chinedu Okafor",
+      "email": "chinedu.okafor@students.example.edu",
+      "department": "Electrical and Electronic Engineering",
+      "year": 3,
+      "submission": {
+        "assignment_id": "LAB1",
+        "file": "submissions/S002_Chinedu_Okafor.docx",
+        "submitted_at": "2026-11-18T22:41:00+02:00"
+      }
+    },
+    {
+      "student_id": "S003",
+      "name": "Sara Hosseini",
+      "email": "sara.hosseini@students.example.edu",
+      "department": "Electrical and Electronic Engineering",
+      "year": 3,
+      "submission": {
+        "assignment_id": "LAB1",
+        "file": "submissions/S003_Sara_Hosseini.docx",
+        "submitted_at": "2026-11-19T09:12:00+02:00"
+      }
+    },
+    {
+      "student_id": "S004",
+      "name": "Ayşe Denizer",
+      "email": "ayse.denizer@students.example.edu",
+      "department": "Electrical and Electronic Engineering",
+      "year": 3,
+      "submission": {
+        "assignment_id": "LAB1",
+        "file": "submissions/S004_Ayse_Denizer.docx",
+        "submitted_at": "2026-11-19T17:03:00+02:00"
+      }
+    },
+    {
+      "student_id": "S005",
+      "name": "Omar Haddad",
+      "email": "omar.haddad@students.example.edu",
+      "department": "Electrical and Electronic Engineering",
+      "year": 3,
+      "submission": {
+        "assignment_id": "LAB1",
+        "file": "submissions/S005_Omar_Haddad.docx",
+        "submitted_at": "2026-11-20T23:48:00+02:00"
+      }
+    },
+    {
+      "student_id": "S006",
+      "name": "Deniz Yilmaz",
+      "email": "deniz.yilmaz@students.example.edu",
+      "department": "Electrical and Electronic Engineering",
+      "year": 3
+    }
+  ]
+}

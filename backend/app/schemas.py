@@ -128,7 +128,8 @@ class SimilarDocumentResponse(CamelModel):
 
 class DocumentSimilarityReportResponse(DocumentResponse):
     model_config = ConfigDict(from_attributes=True)
-    similarity_score: int
+    # None while the document is "processed" and not yet scored
+    similarity_score: int | None
     similarity_threshold: int
     similarity_band: str
     similar_documents: list[SimilarDocumentResponse]

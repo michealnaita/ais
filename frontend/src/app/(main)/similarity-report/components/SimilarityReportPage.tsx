@@ -1,7 +1,8 @@
 "use client";
 
 /* Similarity report for one submission. Shared by students and instructors;
-   instructors also see the student's name. */
+   instructors also see the student's name. Until the report is ready (content is
+   null) it shows the document alone, with a placeholder in place of the sources. */
 import { useRouter } from "next/navigation";
 import { useMemo, useRef, useState } from "react";
 import { FLOATING_CARD, FramelessPage } from "@/components/layout/FramelessPage";
@@ -10,8 +11,10 @@ import { cn } from "@/utils/cn";
 import { DocumentView } from "./DocumentView";
 import { groupPassagesBySource, toneSources } from "../utils";
 import { MatchedSourcesPanel } from "./MatchedSourcesPanel";
+import { PendingSimilarityPanel } from "./PendingSimilarityPanel";
 import { ReplaceSubmissionDialog } from "./ReplaceSubmissionDialog";
 import { ReportHeader } from "./ReportHeader";
+import { useDownloadDocument } from "../actions";
 import type { SubmissionDetail } from "@/types/api";
 import { formatDate } from "@/utils/formatDate";
 import type { ReportContent, SourceId } from "../types";
@@ -19,7 +22,7 @@ import { useUser } from "@/context/UserProvider";
 
 type SimilarityReportPageProps = {
   submission: SubmissionDetail;
-  content: ReportContent;
+  content: ReportContent | null;
   html: string;
 };
 
@@ -29,15 +32,16 @@ export default function SimilarityReportPage({ submission, content, html }: Simi
   /* Admins read the report like instructors, but only instructors can re-score it. */
   const view = role === "student" ? "student" : "instructor";
 
+  const download = useDownloadDocument();
   const [replacing, setReplacing] = useState(false);
   const [openSrc, setOpenSrc] = useState<SourceId | null>(null);
   const [selIdx, setSelIdx] = useState<number | null>(null);
   const docRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
 
-  const { matches } = content;
+  const matches = useMemo(() => content?.matches ?? [], [content]);
   const grouped = useMemo(() => groupPassagesBySource(matches), [matches]);
-  const sources = useMemo(() => toneSources(content.sources, grouped), [content.sources, grouped]);
+  const sources = useMemo(() => toneSources(content?.sources ?? {}, grouped), [content, grouped]);
 
   function scrollToMatch(i: number) {
     const cont = docRef.current;
@@ -92,6 +96,8 @@ export default function SimilarityReportPage({ submission, content, html }: Simi
           date={formatDate(submission.submittedAt)}
           view={view}
           onBack={goBack}
+          onDownload={() => download.mutate({ documentId: submission.documentId, fileName: submission.fileName })}
+          downloading={download.isPending}
           onReplace={view === "student" ? () => setReplacing(true) : undefined}
         />
         <DocumentView
@@ -103,7 +109,7 @@ export default function SimilarityReportPage({ submission, content, html }: Simi
           onPickMatch={pickMatch}
         />
       </section>
-      <MatchedSourcesPanel
+      {content ? <MatchedSourcesPanel
         submissionId={submission.id}
         canRegenerate={role === "instructor"}
         score={content.similarityScore}
@@ -117,7 +123,7 @@ export default function SimilarityReportPage({ submission, content, html }: Simi
         onOpenSource={openSource}
         onCloseSource={closeSource}
         onPickPassage={pickPassage}
-      />
+      /> : <PendingSimilarityPanel />}
       {replacing && (
         <ReplaceSubmissionDialog submission={submission} onClose={() => setReplacing(false)} />
       )}

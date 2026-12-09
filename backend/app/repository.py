@@ -1,26 +1,17 @@
+import math
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated
 
+from chromadb.api.models.Collection import Collection
 from fastapi import Depends
 from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.orm import Session, aliased
 
 from app import models, schemas
+from app.config import Config
 from app.services.database import get_db
-
-
-def percent(part: int, whole: int) -> int:
-    """part/whole as a whole-number percentage, rounded half up (2/3 -> 67)."""
-    if whole == 0:
-        return 0
-    return (200 * part + whole) // (2 * whole)
-    
-def similarity_band(score: int) -> str:
-    if score < 25:
-        return "low"
-    if score < 50:
-        return "medium"
-    return "high"
+from app.services.vector_database import get_collection
 
 
 class Base:
@@ -249,11 +240,12 @@ class SubmissionRepository(Base):
         return submission
 
     def set_similarity_threshold(self, submission: models.Submission, threshold: int):
-        """Change the threshold and send the document back for processing:
-        its score and matched chunks were produced under the old threshold."""
+        """Change the threshold and clear the document's score and matched
+        chunks, which were produced under the old threshold. The document
+        goes back to "processed": parsed, waiting to be scored again."""
         submission.similarity_threshold = threshold
         document = submission.document
-        document.status = "queued"
+        document.status = "processed"
         document.similarity_score = None
         self.db.execute(
             delete(models.SimilarChunk).where(
@@ -288,9 +280,7 @@ class DocumentRepository(Base):
             models.Document.mime_type,
             models.Document.uploaded_at,
             models.Document.expires_at,
-            (models.User.first_name + " " + models.User.last_name).label(
-                "author_name"
-            ),
+            (models.User.first_name + " " + models.User.last_name).label("author_name"),
         ).join(models.Document.author)
 
     def create_document(self, data: schemas.CreateDocumentInput):
@@ -303,6 +293,22 @@ class DocumentRepository(Base):
     def get_document(self, document_id: str):
         return self.db.get(models.Document, document_id)
 
+    def is_submitted_to_instructor(self, document_id: str, instructor_id: str) -> bool:
+        """Whether the document is submitted to one of the instructor's
+        assignments."""
+        return (
+            self.db.execute(
+                select(models.Submission.id)
+                .join(models.Submission.assignment)
+                .where(
+                    models.Submission.document_id == document_id,
+                    models.Assignment.instructor_id == instructor_id,
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
+
     def get_all_documents(self):
         return self.db.execute(
             self._select_documents().order_by(models.Document.uploaded_at.desc())
@@ -314,18 +320,13 @@ class DocumentRepository(Base):
         ).first()
         
 
-    def get_similarity_report(self, document_id: str, similarity_threshold: int):
-        """The document plus, for every other document it matched, the matched
-        passage pairs and a score. Fits schemas.DocumentSimilarityReportResponse.
-        None if the document hasn't been scored yet."""
-        document = self.get_document_with_author(document_id)
-        if document is None or document.similarity_score is None:
-            return None
-
-        total_chunks = self._count_chunks(document_id)
+    def get_similarity_matches(self, document_id: str):
+        """One row per pair of the document's chunk and the chunk it matched,
+        with the matched chunk's document and author, in the order the
+        chunks appear. The rows SimilarityReport expects."""
         own_chunk = aliased(models.DocumentChunk)
         matched_chunk = aliased(models.DocumentChunk)
-        matches = self.db.execute(
+        return self.db.execute(
             select(
                 models.SimilarChunk.similarity_score,
                 own_chunk.id.label("own_chunk_id"),
@@ -350,52 +351,7 @@ class DocumentRepository(Base):
             .order_by(own_chunk.index, matched_chunk.index)
         ).all()
 
-        sources: dict[str, dict] = {}
-        matched_own_chunks: dict[str, set[str]] = {}
-        for match in matches:
-            source = sources.setdefault(
-                match.source_id,
-                {
-                    "id": match.source_id,
-                    "original_file_name": match.original_file_name,
-                    "uploaded_year": match.uploaded_at.year,
-                    "author_name": match.author_name,
-                    "similar_chunks": [],
-                },
-            )
-            source["similar_chunks"].append(
-                {
-                    "chunk": {
-                        "id": match.own_chunk_id,
-                        "content": match.own_chunk_content,
-                    },
-                    "matched_chunk": {
-                        "id": match.matched_chunk_id,
-                        "content": match.matched_chunk_content,
-                    },
-                    "similarity_score": match.similarity_score,
-                }
-            )
-            matched_own_chunks.setdefault(match.source_id, set()).add(
-                match.own_chunk_id
-            )
-        # A source's score: share of this document's passages that matched it
-        for source_id, source in sources.items():
-            source["similarity_score"] = percent(
-                len(matched_own_chunks[source_id]), total_chunks
-            )
-
-        return {
-            **document._mapping,
-            "similarity_score": document.similarity_score,
-            "similarity_threshold": similarity_threshold,
-            "similarity_band": similarity_band(document.similarity_score),
-            "similar_documents": sorted(
-                sources.values(), key=lambda s: s["similarity_score"], reverse=True
-            ),
-        }
-
-    def _count_chunks(self, document_id: str) -> int:
+    def count_chunks(self, document_id: str) -> int:
         return self.db.execute(
             select(func.count(models.DocumentChunk.id)).where(
                 models.DocumentChunk.document_id == document_id
@@ -430,11 +386,48 @@ class DocumentRepository(Base):
             ).scalars()
         )
 
-    def delete_document(self, document_id: str):
+    def is_depended_on(self, document_id: str) -> bool:
+        """Whether another document's similarity results point at this
+        document's chunks, i.e. it is the source of a match."""
+        own_chunk_ids = select(models.DocumentChunk.id).where(
+            models.DocumentChunk.document_id == document_id
+        )
+        return (
+            self.db.execute(
+                select(models.SimilarChunk.id)
+                .where(
+                    models.SimilarChunk.matched_chunk_id.in_(own_chunk_ids),
+                    models.SimilarChunk.document_id != document_id,
+                )
+                .limit(1)
+            ).first()
+            is not None
+        )
+
+    def delete_document(self, document_id: str) -> None:
+        """Delete the document's row with its chunks and its own similarity
+        results. Refuses (DocumentInUseError) while another document's
+        results point at its chunks, since those would be left dangling.
+
+        Only the database: the caller removes the chunk embeddings, the
+        stored file and the rendered HTML."""
         document = self.db.get(models.Document, document_id)
-        if document:
-            self.db.delete(document)
-            self.db.commit()
+        if document is None:
+            return
+        if self.is_depended_on(document_id):
+            raise DocumentInUseError(document_id)
+        self.db.execute(
+            delete(models.SimilarChunk).where(
+                models.SimilarChunk.document_id == document_id
+            )
+        )
+        self.db.execute(
+            delete(models.DocumentChunk).where(
+                models.DocumentChunk.document_id == document_id
+            )
+        )
+        self.db.delete(document)
+        self.db.commit()
 
 
 class SystemLogRepository(Base):
@@ -524,8 +517,7 @@ class DashboardRepository(SubmissionRepository):
             self._instructor_submissions(instructor_id)
             .join(models.Submission.document)
             .where(
-                models.Document.similarity_score
-                >= models.Submission.similarity_threshold
+                models.Document.similarity_score >= Config.FLAG_SIMILARITY_THRESHOLD
             )
         )
 
@@ -580,3 +572,107 @@ class DashboardRepository(SubmissionRepository):
             return True
         except Exception:
             return False
+
+
+class DocumentInUseError(Exception):
+    """The document is the source of another document's similarity matches,
+    so it cannot be deleted."""
+
+    def __init__(self, document_id: str):
+        super().__init__(f"Document {document_id} is a similarity source")
+        self.document_id = document_id
+
+
+def similarity_percent(cosine_distance: float) -> int:
+    """Turn Chroma's cosine distance into a whole-number similarity, 0-100,
+    rounded down. The distance runs from 0 (same meaning) to 2 (opposite);
+    anything past 1 is unrelated and counts as 0.
+
+    The distance is the one float there is no avoiding; this is where it
+    stops. It is rounded to 6 places before rounding down, so float noise
+    such as 1 - 0.3 = 0.69999999... still gives 70, not 69."""
+    similarity = round((1 - cosine_distance) * 100, 6)
+    return max(0, min(100, math.floor(similarity)))
+
+
+class EmbeddingsRepository:
+    """Chunk embeddings in the vector database. Records go in and come out
+    as models.ChunkEmbedding."""
+
+    def __init__(self, collection: Annotated[Collection, Depends(get_collection)]):
+        self.collection = collection
+
+    def add_chunks(self, embeddings: list[models.ChunkEmbedding]) -> None:
+        """Embed and store the chunks, keyed by chunk id, with
+        ChunkEmbedding.to_metadata() as their metadata. A chunk already
+        stored under the same id is replaced, so running this twice is safe."""
+        if not embeddings:
+            return
+        self.collection.upsert(
+            ids=[embedding.id for embedding in embeddings],
+            documents=[embedding.content for embedding in embeddings],
+            metadatas=[embedding.to_metadata() for embedding in embeddings],
+        )
+
+    def find_similar_chunks(
+        self,
+        chunks: Sequence[models.DocumentChunk],
+        uploaded_before: datetime,
+        n_results: int = 5,
+    ) -> list[list[tuple[models.ChunkEmbedding, int]]]:
+        """For each chunk, in the order given, the stored chunks closest to it
+        with their similarity as a whole number 0-100 (see
+        similarity_percent), closest first. Only original chunks (not
+        flagged, see ChunkEmbedding.flagged) of documents uploaded before
+        `uploaded_before` are searched. Sends all the chunks in one query, so
+        the caller decides the batch size."""
+        if not chunks:
+            return []
+        results = self.collection.query(
+            query_texts=[chunk.content for chunk in chunks],
+            n_results=n_results,
+            # uploaded_at is stored as epoch seconds (see ChunkEmbedding),
+            # and strictly earlier leaves out the document's own chunks.
+            # Flagged chunks are copies, so matches go to their originals.
+            where={
+                "$and": [
+                    {"uploaded_at": {"$lt": uploaded_before.timestamp()}},
+                    {"flagged": False},
+                ]
+            },
+            include=["documents", "metadatas", "distances"],
+        )
+        # One list per query text, in the order the texts were sent
+        return [
+            [
+                (
+                    models.ChunkEmbedding.from_chroma(id, content, metadata),
+                    similarity_percent(distance),
+                )
+                for id, content, metadata, distance in zip(
+                    ids, contents, metadatas, distances, strict=True
+                )
+            ]
+            for ids, contents, metadatas, distances in zip(
+                results["ids"],
+                results["documents"],
+                results["metadatas"],
+                results["distances"],
+                strict=True,
+            )
+        ]
+
+    def get_flags(self, chunk_ids: list[str]) -> dict[str, bool]:
+        """The stored flagged value of each chunk found, keyed by chunk id."""
+        if not chunk_ids:
+            return {}
+        result = self.collection.get(ids=chunk_ids, include=["metadatas"])
+        return {
+            id: bool(metadata.get("flagged", False))
+            for id, metadata in zip(result["ids"], result["metadatas"], strict=True)
+        }
+
+    def delete_document_chunks(self, document_id: str) -> None:
+        """Remove every stored chunk of the document. Nothing happens if it
+        has none."""
+        self.collection.delete(where={"document_id": document_id})

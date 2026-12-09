@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
@@ -92,10 +94,12 @@ class Submission(Base):
         String(36), ForeignKey("documents.id"), nullable=False
     )
     submitted_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.now)
-    # Score (0-100) at or above which the submission is flagged. Starts as the
-    # system default and can be changed by the assignment's instructor.
+    # Chunk similarity (0-100) at or above which a chunk of the document
+    # matches an earlier chunk. Starts as the system default and can be
+    # changed by the assignment's instructor. Flagging the whole document uses
+    # Config.FLAG_SIMILARITY_THRESHOLD instead.
     similarity_threshold: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=lambda: Config.FLAG_SIMILARITY_THRESHOLD
+        Integer, nullable=False, default=lambda: Config.CHUNK_SIMILARITY_THRESHOLD
     )
     assignment: Mapped[Assignment] = relationship(back_populates="submissions")
     user: Mapped[User] = relationship(back_populates="submissions")
@@ -143,6 +147,63 @@ class DocumentChunk(Base):
     )
     index: Mapped[int] = mapped_column(Integer, nullable=False)
     content: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+@dataclass
+class ChunkEmbedding:
+    """A document chunk's record in the vector database. Not a SQL table:
+    `id` is the DocumentChunk id, `content` is what gets embedded, and the
+    rest is stored as Chroma metadata so queries can filter on it."""
+
+    id: str
+    document_id: str
+    chunk_index: int
+    content: str
+    # When the chunk's document was uploaded, so a search can be limited to
+    # chunks that existed before a given document
+    uploaded_at: datetime
+    # True when this chunk was itself matched to an earlier chunk (it has a
+    # SimilarChunk row as document_chunk_id), so it is not an original
+    # source. Searches skip flagged chunks, so a match points at the
+    # original rather than at a copy of it. Kept in step with SimilarChunk by
+    # documents.compute_document_similarity.
+    flagged: bool = False
+
+    @classmethod
+    def from_chunk(
+        cls, chunk: DocumentChunk, document: Document, flagged: bool = False
+    ) -> ChunkEmbedding:
+        return cls(
+            id=chunk.id,
+            document_id=document.id,
+            chunk_index=chunk.index,
+            content=chunk.content,
+            uploaded_at=document.uploaded_at,
+            flagged=flagged,
+        )
+
+    def to_metadata(self) -> dict[str, str | int | float | bool]:
+        # Chroma metadata only holds str/int/float/bool, and only numbers can
+        # be range-filtered, so the timestamp is stored as epoch seconds
+        return {
+            "document_id": self.document_id,
+            "chunk_index": self.chunk_index,
+            "uploaded_at": self.uploaded_at.timestamp(),
+            "flagged": self.flagged,
+        }
+
+    @classmethod
+    def from_chroma(
+        cls, id: str, content: str, metadata: Mapping[str, str | int | float | bool]
+    ) -> ChunkEmbedding:
+        return cls(
+            id=id,
+            document_id=str(metadata["document_id"]),
+            chunk_index=int(metadata["chunk_index"]),
+            content=content,
+            uploaded_at=datetime.fromtimestamp(float(metadata["uploaded_at"])),
+            flagged=bool(metadata.get("flagged", False)),
+        )
 
 
 class SimilarChunk(Base):

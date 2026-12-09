@@ -39,10 +39,33 @@ services:
     command: uv run fastapi dev --host 0.0.0.0 --port 8000
     ports:
       - "8000:8000"
+    # Pings GET /health. The slim image has no curl, so Python does the
+    # request; any error or non-2xx status fails the check.
+    healthcheck:
+      test:
+        - CMD
+        - /opt/venv/bin/python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=3)
+      interval: 10s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
   worker:
     <<: *backend
     command: uv run celery -A app.worker worker --loglevel=info
+    # Pings this container's own worker through Redis. The embedding model
+    # is baked into the image (Dockerfile.base), so the worker is up within
+    # seconds of starting.
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - /opt/venv/bin/celery -A app.worker inspect ping -d celery@$$HOSTNAME --timeout 5
+      interval: 30s
+      timeout: 20s
+      start_period: 60s
+      retries: 3
 
   frontend:
     build:

@@ -4,6 +4,7 @@ import { TableCell, TableRow } from "@/components/ui/table";
 import type { Submission } from "@/types/submission";
 import { formatDate } from "@/utils/formatDate";
 import { formatSize } from "@/utils/formatSize";
+import { canOpen } from "@/utils/submissionStatus";
 import { initials } from "@/utils/initials";
 import { SimilarityBar } from "./SimilarityBar";
 import { SubmissionStatusBadge } from "./SubmissionStatusBadge";
@@ -16,12 +17,13 @@ type SubmissionRowProps = {
   onOpen: (submission: Submission) => void;
 };
 
-/* Completed rows open the similarity report. */
+/* Rows open the report once the document preview is ready; the similarity
+   results follow when the document is complete. */
 export function SubmissionRow({ submission: r, layout, inlineAssignment = false, onOpen }: SubmissionRowProps) {
-  const complete = r.documentStatus === "processed";
+  const openable = canOpen(r.documentStatus);
   const size = formatSize(r.documentSize);
   return (
-    <TableRow className={complete ? "cursor-pointer" : undefined} onClick={() => { if (complete) onOpen(r); }}>
+    <TableRow className={openable ? "cursor-pointer" : undefined} onClick={() => { if (openable) onOpen(r); }}>
       {layout !== "student" && (
         <TableCell>
           <div className="flex items-center gap-2.5">

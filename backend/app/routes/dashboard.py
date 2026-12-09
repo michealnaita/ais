@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends
 from app import schemas
 from app.repository import DashboardRepository
 from app.services.auth import get_current_user
-from app.worker import status as worker_status
+from app.worker import utils as worker_utils
 
 router = APIRouter()
 
@@ -51,7 +51,7 @@ def admin_dashboard(repo: DashboardRepository):
         documents=schemas.DocumentsBreakdown(count=documents_count, size=used_space),
         system_health=schemas.SystemHealthResponse(
             database_status=running_or_stopped(repo.is_database_connected()),
-            worker_status=worker_status.get_worker_status(),
+            worker_status=worker_utils.get_worker_status(),
             # This request is being served, so the API server is up
             server_status="running",
         ),

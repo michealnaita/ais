@@ -9,6 +9,8 @@ from app.routes.documents import DOCX_MIME_TYPE
 from fastapi.testclient import TestClient
 from fixtures import (
     create_document,
+    create_document_similarity_report,
+    create_instructor,
     create_student,
     create_user,
     login,
@@ -251,3 +253,86 @@ class TestBulkPersist:
         res = client.post("/documents/bulk-upload", json={"documentIds": []})
 
         assert res.status_code == 422
+
+
+class TestDownload:
+    CONTENT = b"PK fake docx bytes"
+
+    @pytest.fixture
+    def stored(self, db: Session, tmp_path, monkeypatch):
+        """A student's document, submitted to an instructor's assignment, with
+        its file in a temporary STORAGE_DIR under a non-ASCII original name."""
+        monkeypatch.setattr(Config, "STORAGE_DIR", tmp_path)
+        instructor = create_instructor(db)
+        student = create_student(db)
+        document = create_document(
+            db, student.id, original_file_name="Ayşe Report.docx"
+        )
+        create_document_similarity_report(
+            db, student.id, document.id, instructor_id=instructor.id
+        )
+        (tmp_path / document.file_name).write_bytes(self.CONTENT)
+        return SimpleNamespace(
+            instructor=instructor, student=student, document=document, dir=tmp_path
+        )
+
+    def download(self, client: TestClient, document_id: str):
+        return client.get(f"/documents/{document_id}/download")
+
+    def test_author_downloads_original_file(self, client: TestClient, stored):
+        login(client, stored.student.email)
+
+        res = self.download(client, stored.document.id)
+
+        assert res.status_code == 200
+        assert res.content == self.CONTENT
+        assert res.headers["content-type"] == stored.document.mime_type
+        disposition = res.headers["content-disposition"]
+        assert disposition.startswith("attachment;")
+        assert "filename*=utf-8''Ay%C5%9Fe%20Report.docx" in disposition
+
+    def test_assignment_instructor_can_download(self, client: TestClient, stored):
+        login(client, stored.instructor.email)
+
+        assert self.download(client, stored.document.id).status_code == 200
+
+    def test_admin_can_download(self, client: TestClient, db: Session, stored):
+        admin = create_user(db, role="admin", email="admin@test.com")
+        login(client, admin.email)
+
+        assert self.download(client, stored.document.id).status_code == 200
+
+    def test_other_student_forbidden(self, client: TestClient, db: Session, stored):
+        login(client, create_student(db, email="nosy@test.com").email)
+
+        assert self.download(client, stored.document.id).status_code == 403
+
+    def test_unsubmitted_document_hidden_from_instructor(
+        self, client: TestClient, db: Session, stored
+    ):
+        # An upload the student never submitted
+        draft = create_document(db, stored.student.id)
+        (stored.dir / draft.file_name).write_bytes(self.CONTENT)
+        login(client, stored.instructor.email)
+
+        assert self.download(client, draft.id).status_code == 403
+
+    def test_missing_document(self, client: TestClient, stored):
+        login(client, stored.student.email)
+
+        res = self.download(client, "missing-id")
+
+        assert res.status_code == 404
+        assert res.json()["detail"] == "Document not found"
+
+    def test_missing_file(self, client: TestClient, stored):
+        (stored.dir / stored.document.file_name).unlink()
+        login(client, stored.student.email)
+
+        res = self.download(client, stored.document.id)
+
+        assert res.status_code == 404
+        assert res.json()["detail"] == "File not found"
+
+    def test_requires_login(self, client: TestClient, stored):
+        assert self.download(client, stored.document.id).status_code == 401

@@ -13,7 +13,8 @@ const RED = "bg-red-bg text-red-fg [--badge-dot:var(--color-red-dot)]";
 const GRAY = "bg-gray-bg text-gray-fg [--badge-dot:var(--color-gray-dot)]";
 
 export const SUBMISSION_STATUS_COLORS: Record<SubmissionStatus, string> = {
-  processed: GREEN,
+  complete: GREEN,
+  processed: BLUE,
   queued: BLUE,
   failed: RED,
 };

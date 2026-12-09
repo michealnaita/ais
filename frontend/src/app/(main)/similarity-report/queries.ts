@@ -4,14 +4,15 @@ import { useQuery } from "@tanstack/react-query";
 import { api, isApiError } from "@/lib/api";
 import { queryKeys } from "@/lib/queryKeys";
 import type { HtmlPreview, SubmissionDetail } from "@/types/api";
+import { pollWhileInProgress } from "@/utils/submissionStatus";
 
 /** The submission with its similarity report (null until the document is scored).
-    Polls while the document is still being processed. */
+    Polls until the document is complete or failed. */
 export function useSubmission(id: string) {
   return useQuery({
     queryKey: queryKeys.submissions.detail(id),
     queryFn: () => api.get<SubmissionDetail>(`/submissions/${id}`).then(r => r.data),
-    refetchInterval: ({ state }) => state.data?.documentStatus === "queued" ? 3000 : false,
+    refetchInterval: ({ state }) => pollWhileInProgress(state.data && [state.data.documentStatus]),
     retry: (count, error) => !isApiError(error, 403, 404) && count < 2,
   });
 }

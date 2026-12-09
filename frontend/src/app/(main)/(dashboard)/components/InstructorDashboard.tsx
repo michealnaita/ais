@@ -13,6 +13,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { useUser } from "@/context/UserProvider";
 import { ROUTES } from "@/lib/routes";
 import { cn } from "@/utils/cn";
+import { isInProgress } from "@/utils/submissionStatus";
 import { useInstructorDashboard } from "../queries";
 
 export function InstructorDashboard() {
@@ -21,7 +22,7 @@ export function InstructorDashboard() {
   const recent = data?.recentSubmissions ?? [];
   const flagged = data?.flaggedSubmissionCount ?? 0;
   /* Only counts the recent submissions the dashboard returns. */
-  const processing = recent.filter(s => s.documentStatus === "queued").length;
+  const processing = recent.filter(s => isInProgress(s.documentStatus)).length;
 
   return (
     <PageContainer>

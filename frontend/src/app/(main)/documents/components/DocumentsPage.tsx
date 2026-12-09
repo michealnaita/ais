@@ -23,7 +23,7 @@ export default function DocumentsPage() {
   const [uploading, setUploading] = useState(false);
 
   const counts = useMemo(() => {
-    const c: Record<DocumentFilter, number> = { all: rows.length, queued: 0, processed: 0, failed: 0 };
+    const c: Record<DocumentFilter, number> = { all: rows.length, queued: 0, processed: 0, complete: 0, failed: 0 };
     rows.forEach(r => c[r.status]++);
     return c;
   }, [rows]);

@@ -1,6 +1,6 @@
 import { ChevronLeft, Download, FileUp } from "lucide-react";
-import { NotAvailable } from "@/components/NotAvailable";
 import { Button } from "@/components/ui/button";
+import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/utils/cn";
 import { CARD_HEADER } from "../constants";
 import type { ReportView } from "../types";
@@ -15,12 +15,14 @@ type ReportHeaderProps = {
   date: string;
   view: ReportView;
   onBack: () => void;
+  onDownload: () => void;
+  downloading: boolean;
   /** Students only: opens the replace-document dialog. */
   onReplace?: () => void;
 };
 
 /* Header of the document card: back, title + metadata, download (and replace, for students). */
-export function ReportHeader({ doc, student, assignment, date, view, onBack, onReplace }: ReportHeaderProps) {
+export function ReportHeader({ doc, student, assignment, date, view, onBack, onDownload, downloading, onReplace }: ReportHeaderProps) {
   return (
     <div className={cn(CARD_HEADER, "gap-3 pr-5 pl-3")}>
       <Button variant="ghost" size="icon" aria-label="Back" onClick={onBack}>
@@ -35,11 +37,9 @@ export function ReportHeader({ doc, student, assignment, date, view, onBack, onR
         </div>
       </div>
       <div className="flex shrink-0 items-center gap-2">
-        <NotAvailable>
-          <Button variant="outline" disabled>
-            <Download size={16} /> Download
-          </Button>
-        </NotAvailable>
+        <Button variant="outline" onClick={onDownload} disabled={downloading}>
+          {downloading ? <Spinner /> : <Download size={16} />} Download
+        </Button>
         {onReplace && (
           <Button onClick={onReplace}>
             <FileUp size={16} /> Resubmit

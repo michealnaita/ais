@@ -36,12 +36,21 @@ class Settings(BaseSettings):
     REDIS_URL: str
     # Storage quota for all uploaded documents, in bytes (default 10 GiB)
     MAX_STORAGE_SIZE: int = 10 * 1024**3
-    # Similarity score (0-100) at or above which a submission is flagged for
-    # review; matches the frontend's "high" band
+    # Default similarity threshold (0-100) of a new submission, used when
+    # comparing chunks: a chunk counts as matching an earlier chunk when their
+    # similarity is at or above it. The assignment's instructor can change it
+    # per submission.
+    CHUNK_SIMILARITY_THRESHOLD: int = 75
+    # Document similarity score (0-100) at or above which a submission is
+    # flagged for review; matches the frontend's "high" band. Applies to the
+    # whole document and is the same for every submission.
     FLAG_SIMILARITY_THRESHOLD: int = 30
     # Days an uploaded document is kept before it expires, unless it is
     # persisted (submitted, or kept by an admin)
     DOCUMENT_EXPIRY_DAYS: int = 7
+    # On-disk ChromaDB store holding the embeddings of document chunks
+    CHROMA_DIR: Path = BASE_DIR / "database" / "chroma"
+    CHROMA_COLLECTION: str = "document_chunks_embeddings"
 
 
 Config = Settings()

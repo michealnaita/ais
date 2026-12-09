@@ -7,11 +7,13 @@ os.environ["JWT_SECRET"] = "test-jwt-secret-" + "x" * 32
 os.environ.setdefault("REDIS_URL", "redis://localhost:6379/15")
 
 import pytest
-from app.main import app
-from app.services.database import Base, get_db
 from fastapi.testclient import TestClient
 from sqlalchemy import StaticPool, create_engine, event
 from sqlalchemy.orm import sessionmaker
+
+from app.main import app
+from app.services.database import Base, get_db
+from app.services.vector_database import get_collection
 
 test_engine = create_engine(
     "sqlite:///:memory:",
@@ -50,6 +52,33 @@ def queued_documents(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return sent
 
 
+@pytest.fixture(autouse=True)
+def rescored_documents(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Stand-in for the similarity task, like queued_documents."""
+    from app.worker import tasks
+
+    sent: list[str] = []
+    fake_task = type("FakeTask", (), {"delay": staticmethod(sent.append)})
+    monkeypatch.setattr(tasks, "compute_document_similarity", fake_task)
+    return sent
+
+
+class FakeCollection:
+    """Stand-in for the Chroma collection in API tests: records which
+    documents' embeddings were deleted."""
+
+    def __init__(self):
+        self.deleted_document_ids: list[str] = []
+
+    def delete(self, where: dict):
+        self.deleted_document_ids.append(where["document_id"])
+
+
+@pytest.fixture
+def collection() -> FakeCollection:
+    return FakeCollection()
+
+
 @pytest.fixture
 def db():
     connection = test_engine.connect()
@@ -66,11 +95,12 @@ def db():
 
 
 @pytest.fixture
-def client(db):
+def client(db, collection):
     def override_get_db():
         yield db
 
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_collection] = lambda: collection
 
     # https so the client sends Secure cookies back, as a browser would
     with TestClient(app, base_url="https://testserver") as c:

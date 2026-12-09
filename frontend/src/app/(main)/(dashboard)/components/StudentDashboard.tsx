@@ -17,6 +17,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { useUser } from '@/context/UserProvider';
 import { ROUTES } from '@/lib/routes';
 import type { Assignment } from '@/types/assignment';
+import { isInProgress } from '@/utils/submissionStatus';
 import { useStudentDashboard } from '../queries';
 
 export function StudentDashboard() {
@@ -29,7 +30,7 @@ export function StudentDashboard() {
   const stats = {
     total: data?.submissionCount ?? 0,
     /* Only counts the recent history the dashboard returns. */
-    inReview: rows.filter((r) => r.documentStatus === 'queued').length,
+    inReview: rows.filter((r) => isInProgress(r.documentStatus)).length,
     enrolled: data?.assignmentCount ?? 0,
   };
 
